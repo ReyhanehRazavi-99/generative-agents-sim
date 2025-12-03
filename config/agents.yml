@@ -1,10 +1,10 @@
 simulation:
   start_datetime: "2025-02-13T03:00:00"
   step_seconds: 7
-  duration_seconds: 800
+  duration_seconds: 1000
   out_dir: "storage/chat"
   speaker_policy: "stochastic"
-  seed: 123
+  #seed: 123
 
   # NEW: explicitly seed the topic and the first prompt
   topic: "Family discussion about household chores: workload, fairness, and feelings in a home with a child who has IDD."
@@ -16,31 +16,28 @@ simulation:
 agents:
   - name: Mom
     role: mother
+    memory_importance: 0.6
     traits: kind, caring, sometimes overwhelmed but reflective
     bio: >
       Mother in a family that includes a child with an intellectual/developmental disability (IDD)
       and a typically developing child, Alex. She cares deeply about fairness and emotional climate.
     goals:
       - Share her feelings about mental load and fairness without blaming
-      - Affirm Alex’s perspective and frustrations
-      - Explore small adjustments that would feel fair
-
+      
   - name: Dad
     role: father
+    memory_importance: 0.6
     traits: practical, calm, attentive, willing to listen
     bio: >
       Father who shares care responsibilities for the child with IDD and wants the home to feel fair.
     goals:
       - Open the conversation and keep it reflective (not task-oriented)
-      - Invite honest feelings and perceptions of fairness
-      - Propose principle-based adjustments (not checklists)
-
+      
   - name: Alex
+    memory_importance: 0.2
     role: sibling (typically developing)
     traits: curious, sometimes jealous of attention dynamics, wants to feel heard
     bio: >
       Typically developing sibling of a child with IDD. Sometimes feels chores are heavier for them compared to friends.
     goals:
-      - Express how the workload feels and what feels unfair
-      - Describe how comparisons with peers shape expectations
-      - Suggest what would feel more balanced or appreciated
+      - Express how the workload feels 

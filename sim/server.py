@@ -1,4 +1,5 @@
 # sim/server.py
+
 import os
 import json
 import time
@@ -12,7 +13,13 @@ import yaml
 
 from sim.convo.llm import llm_reply_openai
 from sim.convo.prompts import SYSTEM_TEMPLATE
+from sim.memory import MemoryStore
+from sim.reflection import reflect_on_memories
 
+
+# ---------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -29,8 +36,7 @@ def _load_config(path: str):
 
 def system_for(agent: dict) -> str:
     """
-    Build a role-priming system prompt for a specific agent.
-    Requires keys: name, role, traits, bio.
+    Build system prompt for one agent.
     """
     return SYSTEM_TEMPLATE.format(
         name=agent["name"],
@@ -40,67 +46,73 @@ def system_for(agent: dict) -> str:
     )
 
 
-def render_context_for_speaker(speaker: str, recent_history: list[str]) -> str:
+def render_context_for_speaker(
+    speaker: str,
+    recent_history: list[str],
+    memory_context: list[str]
+) -> str:
     """
-    Give the speaker the last few turns as plain "Name: text" lines,
-    then ask them to continue in-scene with 1–2 sentences.
+    Build contextual prompt including:
+    - last transcript lines
+    - retrieved memories
     """
     transcript = "\n".join(recent_history)
+    mem_text = "\n".join(f"* {m}" for m in memory_context)
+
     return (
-        "Family morning video call.\n"
+        "Family conversation.\n"
         "Recent transcript (latest lines last):\n"
         f"{transcript}\n\n"
-        f"Continue as {speaker}. Keep it to 1–2 sentences. Be concrete and in-scene. "
-        "Avoid praise/meta summaries. If asked a question, answer directly. "
-        "If you ask something, make it specific (time, task, responsibility)."
+        "Relevant past memories:\n"
+        f"{mem_text}\n\n"
+        f"Continue as {speaker}. Keep it to 1–2 sentences. "
+        "Avoid meta-talk. Stay natural, emotional, concrete, in-scene."
     )
 
 
-def choose_next_speaker(names: List[str], history_lines: List[str], last_speaker: Optional[str]) -> str:
-
+def choose_next_speaker(
+    names: List[str],
+    history_lines: List[str],
+    last_speaker: Optional[str]
+) -> str:
     """
-    Soft, probabilistic next-speaker chooser:
-      - Downweight whoever just spoke
-      - Upweight whoever was mentioned or likely addressed
-      - Slightly prefer someone other than last speaker when a question is asked
+    Soft probabilistic next-speaker choice.
     """
     weights = {n: 1.0 for n in names}
 
-    # Downweight last speaker so we don't ping-pong the same person
+    # Downweight whoever just spoke
     if last_speaker in weights:
         weights[last_speaker] *= 0.35
 
-    # Look at last line to infer mentions/questions
+    # Look at last line to infer targets
     tail = history_lines[-1].lower() if history_lines else ""
     for n in names:
         if n.lower() in tail:
             weights[n] *= 1.8
 
+    # Questions encourage someone else responding
     if "?" in tail:
-        # Encourage someone else to answer a question
         for n in names:
             if n != last_speaker:
                 weights[n] *= 1.3
 
-    # Normalize and draw
+    # Normalize & sample
     items = list(weights.items())
     total = sum(w for _, w in items)
     probs = [w / total for _, w in items]
+
     return random.choices([k for k, _ in items], probs, k=1)[0]
 
 
-def run_sim(config_path: str = "config/agents.yaml") -> str:
-    """
-    Main simulation loop. Writes a JSONL transcript to <out_dir>.
-    Config file must contain:
-      agents: [{name, role, traits, bio, goals?}, ...]
-      simulation:
-        start_datetime: ISO or human date (e.g., "2025-02-13T07:00:00")
-        step_seconds: 10
-        duration_seconds: 420
-        out_dir: "storage"
-        seed_speaker: "Mom"   # optional; defaults to first agent
-    """
+# ---------------------------------------------------------
+# Main Simulation
+# ---------------------------------------------------------
+
+def run_sim(config_path: str = "config/agents.yml") -> str:
+
+    # ------------------------
+    # Load config
+    # ------------------------
     cfg = _load_config(config_path)
 
     agents_cfg = cfg["agents"]
@@ -111,38 +123,54 @@ def run_sim(config_path: str = "config/agents.yaml") -> str:
     step_seconds = int(sim_cfg["step_seconds"])
     duration_seconds = int(sim_cfg["duration_seconds"])
     out_dir = sim_cfg["out_dir"]
+
     seed_speaker = sim_cfg.get("seed_speaker", names[0])
+    kickoff = sim_cfg.get(
+        "kickoff",
+        "Let's talk openly about how we each feel about household chores and fairness."
+    )
 
     _ensure_dir(out_dir)
     out_file = os.path.join(out_dir, f"family_call_{int(time.time())}.jsonl")
 
+    # ------------------------
+    # Initialize memory stores
+    # ------------------------
+    memory_stores = {a["name"]: MemoryStore(a["name"]) for a in agents_cfg}
+
+    # ------------------------
     # Per-agent system prompts
+    # ------------------------
     systems = {
         a["name"]: [{"role": "system", "content": system_for(a)}]
         for a in agents_cfg
     }
 
-    # Rolling transcript as simple strings "Name: text"
+    # ------------------------
+    # Transcript
+    # ------------------------
     transcript_lines: list[str] = []
 
-    # Sim clock
+    # ------------------------
+    # Simulation clock
+    # ------------------------
     sim_time = start_dt
     sim_end = start_dt + timedelta(seconds=duration_seconds)
 
-    topic = sim_cfg.get("topic", "")
-    kickoff = sim_cfg.get(
-        "kickoff",
-        "Let's talk about how household chores feel in terms of fairness and workload."
-    )
-
-    # Build the first turn: use the seed speaker’s system prompt + kickoff as user
-    messages = systems[seed_speaker] + [
+    # ------------------------
+    # Kickoff first line
+    # ------------------------
+    first_messages = systems[seed_speaker] + [
         {"role": "user", "content": kickoff}
     ]
-    first_text = llm_reply_openai(messages)
+    first_text = llm_reply_openai(first_messages)
     first_line = f"{seed_speaker}: {first_text}"
     transcript_lines.append(first_line)
 
+    # Store first memory
+    memory_stores[seed_speaker].add_memory(first_text, importance=0.8)
+
+    # Log
     with open(out_file, "a", encoding="utf-8") as f:
         f.write(json.dumps({
             "t": _utc_now_iso(),
@@ -152,28 +180,54 @@ def run_sim(config_path: str = "config/agents.yaml") -> str:
         }, ensure_ascii=False) + "\n")
 
     last_speaker = seed_speaker
-    sim_time = sim_time + timedelta(seconds=step_seconds)
+    sim_time += timedelta(seconds=step_seconds)
 
-    # Loop
+    turn = 1
+
+    # ------------------------
+    # Conversation Loop
+    # ------------------------
     while sim_time <= sim_end:
-        # Speaker selection with soft randomness
+
         speaker = choose_next_speaker(names, transcript_lines, last_speaker)
         last_speaker = speaker
 
-        # Build prompt from recent context (keep last ~12 lines)
-        recent = transcript_lines[-12:]
-        user_prompt = render_context_for_speaker(speaker, recent)
+        # Retrieve top memory items for this moment
+        memories = memory_stores[speaker].retrieve(
+            query="\n".join(transcript_lines[-5:]),
+            k=5
+        )
 
-        # Call LLM
+        # Build user prompt
+        user_prompt = render_context_for_speaker(
+            speaker,
+            transcript_lines[-10:],
+            memories
+        )
+
+        # Generate message
         text = llm_reply_openai(
             systems[speaker] + [{"role": "user", "content": user_prompt}]
         )
 
-        # Append to transcript
+        # Add to transcript
         line_str = f"{speaker}: {text}"
         transcript_lines.append(line_str)
 
-        # Log JSONL
+        # Store memory
+        memory_stores[speaker].add_memory(text, importance=0.6)
+
+        # Occasional reflection → generates long-term beliefs
+        if turn % 10 == 0:
+            recent_mems = [m.text for m in memory_stores[speaker].memories[-12:]]
+            summary = reflect_on_memories(speaker, recent_mems)
+            if summary:
+                memory_stores[speaker].add_memory(
+                    "Reflection: " + summary,
+                    importance=1.0
+                )
+
+        # Log
         with open(out_file, "a", encoding="utf-8") as f:
             f.write(json.dumps({
                 "t": _utc_now_iso(),
@@ -182,7 +236,8 @@ def run_sim(config_path: str = "config/agents.yaml") -> str:
                 "text": text,
             }, ensure_ascii=False) + "\n")
 
-        # Advance time
-        sim_time = sim_time + timedelta(seconds=step_seconds)
+        # Step clock
+        sim_time += timedelta(seconds=step_seconds)
+        turn += 1
 
     return out_file

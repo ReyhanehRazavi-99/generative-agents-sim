@@ -15,48 +15,45 @@ DUMMY_REPLY = (
     "Okay—sounds good. I’ll keep it brief and focused on what we need next."
 )
 
+
+
+
+
+
 # sim/convo/llm.py
-import os
 from openai import OpenAI
+import os
 
-_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+api_key = os.getenv("OPENAI_API_KEY")
+if not api_key:
+    raise RuntimeError("OPENAI_API_KEY is not set in this shell/process.")
 
-def llm_reply_openai(messages_or_system, user_prompt=None, model="gpt-4o-mini"):
+_client = OpenAI(api_key=api_key)
+
+def llm_reply_openai(
+    messages,
+    model: str = "gpt-4o-mini",
+    temperature: float = 2,
+    top_p: float = 0.95,
+    presence_penalty: float = 0.7,
+    frequency_penalty: float = 0.4,
+    max_tokens: int = 80,
+):
     """
-    Flexible wrapper that supports two call styles:
+    Single helper for all LLM calls from the sim.
 
-    1) Single-arg (messages list):
-       llm_reply_openai(messages=[{"role":"system","content":"..."}, {"role":"user","content":"..."}])
-
-    2) Two-arg (system/history + user prompt):
-       llm_reply_openai(system_or_history, user_prompt)
-       - system_or_history can be:
-         * str  -> treated as a single system prompt
-         * list -> list of prior messages (system and/or history)
+    - temperature: higher = more creative / random
+    - top_p: nucleus sampling
+    - presence_penalty: encourages introducing new topics
+    - frequency_penalty: discourages repeating the same phrases
     """
-    # Build messages based on how we're called
-    if user_prompt is None:
-        # messages_or_system should already be a full messages list
-        if not isinstance(messages_or_system, list):
-            raise TypeError("Single-argument form expects a list of messages.")
-        messages = messages_or_system
-    else:
-        # Two-argument form: append the user prompt
-        if isinstance(messages_or_system, str):
-            messages = [
-                {"role": "system", "content": messages_or_system},
-                {"role": "user", "content": user_prompt},
-            ]
-        elif isinstance(messages_or_system, list):
-            messages = messages_or_system + [{"role": "user", "content": user_prompt}]
-        else:
-            raise TypeError("First argument must be str or list when using two-argument form.")
-
     resp = _client.chat.completions.create(
         model=model,
         messages=messages,
-        max_tokens=120,
-        temperature=0.7,
+        max_tokens=max_tokens,
+        temperature=temperature,
+        top_p=top_p,
+        presence_penalty=presence_penalty,
+        frequency_penalty=frequency_penalty,
     )
     return resp.choices[0].message.content.strip()
-
